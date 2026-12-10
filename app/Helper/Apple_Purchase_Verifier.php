@@ -12,14 +12,18 @@ class Apple_Purchase_Verifier {
             return new \WP_Error( 'directorist_app_iap_apple_proof_required', __( 'signed_transaction_info is required for an Apple purchase.', 'directorist-app-toolkit' ), [ 'status' => 400 ] );
         }
 
-        $decoded = $this->decode_and_verify( $jws );
+        $test_mode = ! empty( App_Settings::get_setting( 'app_iap_apple_test_mode', false ) );
+        $decoded   = $this->decode_and_verify( $jws, $test_mode );
 
         if ( is_wp_error( $decoded ) ) {
             return $decoded;
         }
 
         $bundle_id   = (string) App_Settings::get_setting( 'app_iap_apple_bundle_id', '' );
-        $environment = ! empty( App_Settings::get_setting( 'app_iap_apple_test_mode', false ) ) ? 'Sandbox' : 'Production';
+        $environment = $test_mode ? 'Sandbox' : 'Production';
+        if ( $test_mode && 'Xcode' === ( $decoded['environment'] ?? '' ) ) {
+            $environment = 'Xcode';
+        }
         $account     = In_App_Purchase::get_account_token( $user_id );
         $price_nanos = isset( $decoded['price'] ) ? (int) $decoded['price'] * 1000000 : -1;
 
@@ -52,7 +56,7 @@ class Apple_Purchase_Verifier {
         ];
     }
 
-    private function decode_and_verify( $jws ) {
+    private function decode_and_verify( $jws, bool $test_mode ) {
         $parts = explode( '.', $jws );
 
         if ( 3 !== count( $parts ) ) {
@@ -70,6 +74,10 @@ class Apple_Purchase_Verifier {
         $certificates = [];
         foreach ( $header['x5c'] as $certificate ) {
             $certificates[] = "-----BEGIN CERTIFICATE-----\n" . chunk_split( preg_replace( '/\s+/', '', (string) $certificate ), 64, "\n" ) . "-----END CERTIFICATE-----\n";
+        }
+
+        if ( 'Xcode' === ( $payload['environment'] ?? '' ) ) {
+            return $this->verify_xcode_transaction( $parts, $signature, $certificates[0], $payload, $test_mode );
         }
 
         if ( 3 !== count( $certificates ) ) {
@@ -106,7 +114,28 @@ class Apple_Purchase_Verifier {
             return $this->error( __( 'The Apple signing certificate chain is not an App Store receipt-signing chain.', 'directorist-app-toolkit' ) );
         }
 
-        $leaf_key = openssl_pkey_get_public( $certificates[0] );
+        return $this->verify_signature( $parts, $signature, $certificates[0], $payload );
+    }
+
+    private function verify_xcode_transaction( array $parts, string $signature, string $certificate, array $payload, bool $test_mode ) {
+        if ( ! $test_mode || 'local' !== wp_get_environment_type() || ! defined( 'DIRECTORIST_APP_TOOLKIT_XCODE_CERT_SHA256' ) ) {
+            return $this->error( __( 'Xcode transactions require a local site with Test Mode and a trusted test certificate.', 'directorist-app-toolkit' ) );
+        }
+
+        $expected   = strtolower( trim( (string) DIRECTORIST_APP_TOOLKIT_XCODE_CERT_SHA256 ) );
+        $actual     = openssl_x509_fingerprint( $certificate, 'sha256' );
+        $validity   = openssl_x509_parse( $certificate );
+        $now        = time();
+        if ( ! is_string( $actual ) || ! hash_equals( $expected, $actual )
+            || ! is_array( $validity ) || $now < (int) $validity['validFrom_time_t'] || $now > (int) $validity['validTo_time_t'] ) {
+            return $this->error( __( 'The Xcode signing certificate is not trusted or has expired.', 'directorist-app-toolkit' ) );
+        }
+
+        return $this->verify_signature( $parts, $signature, $certificate, $payload );
+    }
+
+    private function verify_signature( array $parts, string $signature, string $certificate, array $payload ) {
+        $leaf_key = openssl_pkey_get_public( $certificate );
         $der_sig  = $this->ecdsa_raw_to_der( $signature );
 
         if ( ! $leaf_key || ! $der_sig || 1 !== openssl_verify( $parts[0] . '.' . $parts[1], $der_sig, $leaf_key, OPENSSL_ALGO_SHA256 ) ) {

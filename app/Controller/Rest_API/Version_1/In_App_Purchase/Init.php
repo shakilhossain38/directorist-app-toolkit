@@ -11,5 +11,6 @@ class Init {
 
     public function __construct() {
         $this->register_rest_routes( [ In_App_Purchase::class ] );
+        new Plan_Compatibility();
     }
 }
