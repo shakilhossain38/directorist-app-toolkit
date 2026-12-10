@@ -14,17 +14,13 @@ trait Route_Helper {
             'method'      => 'POST',
             'headers'     => self::get_route_headers(),
             'httpversion' => '1.0',
-            'sslverify'   => false,
-            'body'        => json_encode( $args )
+            'body'        => wp_json_encode( $args ),
         ];
     }
 
     public static function get_route_headers() {
-        // $authorization_key = get_directorist_option('app_firebase_authorization_key', '', true);
-
         return [
             'Content-Type' => 'application/json;charset=UTF-8',
-                // 'Authorization' => "key={$authorization_key}",
         ];
     }
 

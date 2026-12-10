@@ -20,6 +20,19 @@ class LoginController {
 				$redirect_url = remove_query_arg( '_dapp_token' );
 
 				wp_set_auth_cookie( $user->ID, true );
+
+				$device = isset( $_SERVER['HTTP_X_DIRECTORIST_CHECKOUT_DEVICE'] )
+					? wp_unslash( $_SERVER['HTTP_X_DIRECTORIST_CHECKOUT_DEVICE'] )
+					: '';
+				if ( is_string( $device ) && preg_match( '/^[a-f0-9]{32}$/D', $device ) ) {
+					setcookie( 'directorist_app_checkout_device', $device, [
+						'expires'  => time() + 20 * MINUTE_IN_SECONDS,
+						'path'     => COOKIEPATH ?: '/',
+						'secure'   => is_ssl(),
+						'httponly' => true,
+						'samesite' => 'Lax',
+					] );
+				}
 				wp_safe_redirect( $redirect_url );
 
 				exit;

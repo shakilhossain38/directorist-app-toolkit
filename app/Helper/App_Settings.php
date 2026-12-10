@@ -272,12 +272,13 @@ class App_Settings {
                         'placeholder' => __( 'Enter the Firebase project ID', 'directorist-app-toolkit' ),
                         'description' => __( 'The Firebase project identifier used to build Firestore notification routes for the app.', 'directorist-app-toolkit' ),
                     ],
-                    'app_firebase_authorization_key' => [
-                        'label'       => __( 'Authorization Key', 'directorist-app-toolkit' ),
-                        'type'        => 'text',
+                    'app_firebase_service_account_json' => [
+                        'label'       => __( 'Firebase Service Account JSON', 'directorist-app-toolkit' ),
+                        'type'        => 'secret_json',
                         'default'     => '',
-                        'placeholder' => __( 'Enter the Firebase authorization key', 'directorist-app-toolkit' ),
-                        'description' => __( 'The Firebase authorization key used by app notification services when server-side authorization is enabled.', 'directorist-app-toolkit' ),
+                        'placeholder' => __( 'Paste the Firebase service account JSON', 'directorist-app-toolkit' ),
+                        'description' => __( 'Used only by the server to obtain OAuth 2.0 credentials for FCM HTTP v1. The JSON is encrypted with the WordPress authentication salt and excluded from the app settings API.', 'directorist-app-toolkit' ),
+                        'rest_exclude' => true,
                     ],
                 ],
             ],
@@ -473,6 +474,10 @@ class App_Settings {
         $field = self::get_field( $field_key );
         $value = self::get_setting( $field_key, $default );
 
+        if ( ! empty( $field['type'] ) && 'secret_json' === $field['type'] ) {
+            return null;
+        }
+
         if ( empty( $field ) || empty( $field['type'] ) || 'json' !== $field['type'] ) {
             return $value;
         }
@@ -532,7 +537,7 @@ class App_Settings {
         $errors = [];
 
         foreach ( $tab['fields'] as $field_key => $field ) {
-            if ( self::is_section_field( $field ) || empty( $field['type'] ) || 'json' !== $field['type'] ) {
+            if ( self::is_section_field( $field ) || empty( $field['type'] ) || ! in_array( $field['type'], [ 'json', 'secret_json' ], true ) ) {
                 continue;
             }
 
@@ -557,6 +562,11 @@ class App_Settings {
                     isset( $field['label'] ) ? $field['label'] : $field_key,
                     json_last_error_msg()
                 );
+                continue;
+            }
+
+            if ( 'secret_json' === $field['type'] && ! function_exists( 'openssl_encrypt' ) ) {
+                $errors[ $field_key ] = __( 'Secure storage for Firebase credentials is unavailable on this server.', 'directorist-app-toolkit' );
             }
         }
 
@@ -647,6 +657,10 @@ class App_Settings {
             return self::normalize_checkbox_value( $value );
         }
 
+        if ( 'secret_json' === $type ) {
+            return self::decrypt_secret( $value );
+        }
+
         return $value;
     }
 
@@ -671,6 +685,9 @@ class App_Settings {
 
             case 'json':
                 return sanitize_textarea_field( trim( (string) $value ) );
+
+            case 'secret_json':
+                return self::encrypt_secret( trim( (string) $value ) );
 
             case 'checkbox':
                 return self::normalize_checkbox_value( $value );
@@ -698,6 +715,60 @@ class App_Settings {
             default:
                 return sanitize_text_field( (string) $value );
         }
+    }
+
+    /**
+     * Encrypt a private JSON setting before saving it.
+     *
+     * @param string $value Plaintext JSON.
+     * @return string
+     */
+    protected static function encrypt_secret( $value ) {
+        if ( '' === $value || ! function_exists( 'openssl_encrypt' ) ) {
+            return '';
+        }
+
+        try {
+            $nonce = random_bytes( 12 );
+        } catch ( \Throwable $exception ) {
+            return '';
+        }
+
+        $tag  = '';
+        $data = openssl_encrypt(
+            $value,
+            'aes-256-gcm',
+            hash( 'sha256', wp_salt( 'auth' ), true ),
+            OPENSSL_RAW_DATA,
+            $nonce,
+            $tag
+        );
+
+        return false === $data ? '' : base64_encode( $nonce . $tag . $data );
+    }
+
+    /**
+     * Decrypt a private JSON setting after loading it for server use.
+     *
+     * @param string $value Encrypted setting value.
+     * @return string
+     */
+    protected static function decrypt_secret( $value ) {
+        $payload = base64_decode( (string) $value, true );
+        if ( false === $payload || strlen( $payload ) <= 28 || ! function_exists( 'openssl_decrypt' ) ) {
+            return '';
+        }
+
+        $plain = openssl_decrypt(
+            substr( $payload, 28 ),
+            'aes-256-gcm',
+            hash( 'sha256', wp_salt( 'auth' ), true ),
+            OPENSSL_RAW_DATA,
+            substr( $payload, 0, 12 ),
+            substr( $payload, 12, 16 )
+        );
+
+        return false === $plain ? '' : $plain;
     }
 
     /**

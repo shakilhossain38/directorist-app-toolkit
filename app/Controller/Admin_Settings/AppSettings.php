@@ -308,6 +308,7 @@ class AppSettings {
                         break;
 
                     case 'json':
+                    case 'secret_json':
                         $this->render_json_field( $field_key, $field_id, $field, $value );
                         break;
 

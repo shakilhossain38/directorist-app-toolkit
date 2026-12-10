@@ -22,6 +22,8 @@ class Init {
     public static function get_controllers() {
         return [
             Message_Notification\Init::class,
+            Listing_Notification\Init::class,
+            Order_Notification\Init::class,
         ];
     }
 }

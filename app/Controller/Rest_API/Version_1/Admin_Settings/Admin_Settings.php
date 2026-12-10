@@ -63,7 +63,7 @@ class Admin_Settings extends Rest_Base {
 			}
 
 			foreach ( $tab['fields'] as $field_key => $field ) {
-				if ( Settings_Helper::is_section_field( $field ) ) {
+				if ( Settings_Helper::is_section_field( $field ) || ! empty( $field['rest_exclude'] ) ) {
 					continue;
 				}
 
@@ -277,7 +277,7 @@ class Admin_Settings extends Rest_Base {
 
 		foreach ( Settings_Helper::get_tabs() as $tab ) {
 			foreach ( $tab['fields'] as $field_key => $field ) {
-				if ( Settings_Helper::is_section_field( $field ) ) {
+				if ( Settings_Helper::is_section_field( $field ) || ! empty( $field['rest_exclude'] ) ) {
 					continue;
 				}
 
