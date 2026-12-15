@@ -20,10 +20,9 @@ class Fcm_Sender {
 	 * @param string $body    Notification body.
 	 * @param array  $data    Custom string data for app navigation.
 	 * @param string $excluded_device Optional installation to skip.
-	 * @param string $only_device Optional installation to target.
 	 * @return array|WP_Error
 	 */
-	public function send_to_user( $user_id, $title, $body, $data = [], $excluded_device = '', $only_device = '' ) {
+	public function send_to_user( $user_id, $title, $body, $data = [], $excluded_device = '' ) {
 		global $wpdb;
 
 		$user_id = absint( $user_id );
@@ -32,10 +31,12 @@ class Fcm_Sender {
 			return new WP_Error( 'directorist_fcm_invalid_user', __( 'A recipient is required.', 'directorist-app-toolkit' ) );
 		}
 
+		if ( ! $this->push_is_enabled( $user_id, $data ) ) {
+			return [ 'sent' => 0, 'failed' => 0 ];
+		}
+
 		$table = Device_Tokens::table_name();
-		if ( $only_device ) {
-			$query = $wpdb->prepare( "SELECT id, token FROM {$table} WHERE user_id = %d AND device_id = %s", $user_id, $only_device );
-		} elseif ( $excluded_device ) {
+		if ( $excluded_device ) {
 			$query = $wpdb->prepare( "SELECT id, token FROM {$table} WHERE user_id = %d AND device_id <> %s", $user_id, $excluded_device );
 		} else {
 			$query = $wpdb->prepare( "SELECT id, token FROM {$table} WHERE user_id = %d", $user_id );
@@ -136,6 +137,24 @@ class Fcm_Sender {
 
 		$this->log_delivery( $failed ? 'warning' : 'info', 'FCM delivery request completed.', [ 'user_id' => $user_id, 'devices' => count( $devices ), 'accepted' => $sent, 'failed' => $failed ] );
 		return [ 'sent' => $sent, 'failed' => $failed ];
+	}
+
+	private function push_is_enabled( $user_id, $data ) {
+		$type   = $data['type'] ?? '';
+		$action = $data['action'] ?? '';
+
+		if ( 'navigateToPaymentNotification' === $action ) {
+			$key = 'enable_order_notification';
+		} elseif ( 'navigateToMessageScreen' === $action && 'listing_reported' !== $type ) {
+			$key = 'enable_message_notification';
+		} elseif ( is_string( $type ) && 0 === strpos( $type, 'listing_' ) ) {
+			$key = 'enable_listing_notification';
+		} else {
+			return true;
+		}
+
+		$value = get_user_meta( $user_id, $key, true );
+		return ! in_array( $value, [ '0', 0, false, 'false', 'off', 'no' ], true );
 	}
 
 	/**

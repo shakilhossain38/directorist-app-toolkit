@@ -270,14 +270,22 @@ class App_Settings {
                         'type'        => 'text',
                         'default'     => '',
                         'placeholder' => __( 'Enter the Firebase project ID', 'directorist-app-toolkit' ),
-                        'description' => __( 'The Firebase project identifier used to build Firestore notification routes for the app.', 'directorist-app-toolkit' ),
+                        'description' => __( 'Use the Project ID for the Firebase project connected to the mobile app.', 'directorist-app-toolkit' ),
+                        'help'        => [
+                            'text' => __( 'This identifies your Firebase project. Open Firebase Console, select your project, and go to Project settings → General. Copy the Project ID and paste it here.', 'directorist-app-toolkit' ),
+                            'url'  => 'https://firebase.google.com/docs/projects/learn-more#find-project-id',
+                        ],
                     ],
                     'app_firebase_service_account_json' => [
                         'label'       => __( 'Firebase Service Account JSON', 'directorist-app-toolkit' ),
                         'type'        => 'secret_json',
                         'default'     => '',
                         'placeholder' => __( 'Paste the Firebase service account JSON', 'directorist-app-toolkit' ),
-                        'description' => __( 'Used only by the server to obtain OAuth 2.0 credentials for FCM HTTP v1. The JSON is encrypted with the WordPress authentication salt and excluded from the app settings API.', 'directorist-app-toolkit' ),
+                        'description' => __( 'WordPress uses this credential to send push notifications through Firebase Cloud Messaging.', 'directorist-app-toolkit' ),
+                        'help'        => [
+                            'text' => __( 'In the same Firebase project, go to Project settings → Service accounts. Click Generate new private key and confirm. Open the downloaded JSON file and paste its full contents into this field, then save. Keep the file private.', 'directorist-app-toolkit' ),
+                            'url'  => 'https://firebase.google.com/docs/admin/setup#initialize-sdk-non-google',
+                        ],
                         'rest_exclude' => true,
                     ],
                 ],
@@ -287,6 +295,13 @@ class App_Settings {
                 'description' => __( 'Manage remaining app-specific links and utility settings.', 'directorist-app-toolkit' ),
                 'option_key'  => 'directorist_app_toolkit_other_settings',
                 'fields'      => [
+                    'app_notify_admin_online_orders' => [
+                        'label'        => __( 'Notify admins when an online payment order is placed', 'directorist-app-toolkit' ),
+                        'type'         => 'checkbox',
+                        'default'      => false,
+                        'description'  => __( 'Bank Transfer orders always alert admins. Enable this to also alert admins when buyers start orders using online payment methods such as Stripe.', 'directorist-app-toolkit' ),
+                        'rest_exclude' => true,
+                    ],
                     'app_support_link' => [
                         'label'       => __( 'Support Link', 'directorist-app-toolkit' ),
                         'type'        => 'url',
@@ -401,11 +416,12 @@ class App_Settings {
     /**
      * Get all settings for a single tab.
      *
-     * @param string $tab_key Tab key.
+     * @param string $tab_key         Tab key.
+     * @param bool   $include_secrets Whether to load server credentials.
      *
      * @return array
      */
-    public static function get_tab_values( $tab_key ) {
+    public static function get_tab_values( $tab_key, $include_secrets = true ) {
         $tab = self::get_tab( $tab_key );
 
         if ( empty( $tab ) ) {
@@ -418,7 +434,7 @@ class App_Settings {
         $values        = [];
 
         foreach ( $tab['fields'] as $field_key => $field ) {
-            if ( self::is_section_field( $field ) ) {
+            if ( self::is_section_field( $field ) || ( ! $include_secrets && 'secret_json' === ( $field['type'] ?? '' ) ) ) {
                 continue;
             }
 
@@ -511,6 +527,14 @@ class App_Settings {
 
             if ( is_string( $value ) ) {
                 $value = wp_unslash( $value );
+            }
+
+            if ( 'secret_json' === ( $field['type'] ?? '' ) && '' === trim( (string) $value ) ) {
+                $stored = get_option( $tab['option_key'], [] );
+                if ( isset( $stored[ $field_key ] ) ) {
+                    $sanitized[ $field_key ] = $stored[ $field_key ];
+                }
+                continue;
             }
 
             $sanitized[ $field_key ] = self::sanitize_field_value( $value, $field );

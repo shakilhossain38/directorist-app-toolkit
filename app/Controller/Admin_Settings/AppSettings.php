@@ -17,7 +17,10 @@ class AppSettings {
      */
     protected $page_hook = '';
 
+    private $notifications;
+
     public function __construct() {
+        $this->notifications = new Notifications();
         add_action( 'admin_menu', [ $this, 'register_menu' ], 40 );
         add_action( 'admin_enqueue_scripts', [ $this, 'enqueue_assets' ] );
         add_action( 'wp_ajax_' . self::AJAX_ACTION, [ $this, 'handle_save_tab' ] );
@@ -49,7 +52,7 @@ class AppSettings {
             wp_die( esc_html__( 'You do not have permission to access this page.', 'directorist-app-toolkit' ) );
         }
 
-        $tabs       = Settings_Helper::get_tabs();
+        $tabs       = $this->get_tabs();
         $active_tab = $this->get_active_tab( $tabs );
         ?>
         <div class="wrap directorist-app-toolkit-settings">
@@ -72,7 +75,11 @@ class AppSettings {
 
             <div class="directorist-app-toolkit-settings__panels">
                 <?php foreach ( $tabs as $tab_key => $tab ) : ?>
-                    <?php $this->render_tab_panel( $tab_key, $tab, $tab_key === $active_tab ); ?>
+                    <?php if ( Notifications::TAB === $tab_key ) : ?>
+                        <?php $this->notifications->render_panel( $tab_key === $active_tab ); ?>
+                    <?php else : ?>
+                        <?php $this->render_tab_panel( $tab_key, $tab, $tab_key === $active_tab ); ?>
+                    <?php endif; ?>
                 <?php endforeach; ?>
             </div>
         </div>
@@ -89,6 +96,10 @@ class AppSettings {
     public function enqueue_assets( $hook_suffix ) {
         if ( $hook_suffix !== $this->page_hook ) {
             return;
+        }
+
+        if ( Notifications::can_send() ) {
+            $this->notifications->enqueue_assets( $this->get_asset_version( 'assets/admin/js/notifications.js' ) );
         }
 
         wp_enqueue_media();
@@ -115,7 +126,7 @@ class AppSettings {
             [
                 'ajaxUrl'   => admin_url( 'admin-ajax.php' ),
                 'nonce'     => wp_create_nonce( self::AJAX_ACTION ),
-                'activeTab' => $this->get_active_tab( Settings_Helper::get_tabs() ),
+                'activeTab' => $this->get_active_tab( $this->get_tabs() ),
                 'i18n'      => [
                     'saving'          => __( 'Saving…', 'directorist-app-toolkit' ),
                     'saveChanges'     => __( 'Save Changes', 'directorist-app-toolkit' ),
@@ -183,7 +194,7 @@ class AppSettings {
                     $tab['label']
                 ),
                 'tab'     => $tab_key,
-                'values'  => Settings_Helper::get_tab_values( $tab_key ),
+                'values'  => Settings_Helper::get_tab_values( $tab_key, false ),
             ]
         );
     }
@@ -284,9 +295,26 @@ class AppSettings {
         ?>
         <tr>
             <th scope="row">
-                <label for="<?php echo esc_attr( $field_id ); ?>">
-                    <?php echo esc_html( $field['label'] ); ?>
-                </label>
+                <div class="<?php echo empty( $field['help'] ) ? '' : 'directorist-app-toolkit-field-heading'; ?>">
+                    <label for="<?php echo esc_attr( $field_id ); ?>">
+                        <?php echo esc_html( $field['label'] ); ?>
+                    </label>
+                    <?php if ( ! empty( $field['help'] ) ) : ?>
+                        <details class="directorist-app-toolkit-field-help" name="directorist-app-toolkit-field-help">
+                            <summary>
+                                <span class="dashicons dashicons-info-outline" aria-hidden="true"></span>
+                                <span class="screen-reader-text"><?php
+                                    /* translators: %s: settings field label. */
+                                    printf( esc_html__( 'Help with %s', 'directorist-app-toolkit' ), esc_html( $field['label'] ) );
+                                ?></span>
+                            </summary>
+                            <div class="directorist-app-toolkit-field-help__content">
+                                <p><?php echo esc_html( $field['help']['text'] ); ?></p>
+                                <a href="<?php echo esc_url( $field['help']['url'] ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'Firebase documentation (opens in a new tab)', 'directorist-app-toolkit' ); ?></a>
+                            </div>
+                        </details>
+                    <?php endif; ?>
+                </div>
             </th>
             <td>
                 <?php
@@ -307,8 +335,11 @@ class AppSettings {
                         $this->render_textarea_field( $field_key, $field_id, $field, $value );
                         break;
 
-                    case 'json':
                     case 'secret_json':
+                        $this->render_secret_json_field( $field_key, $field_id, $field, '' !== $value );
+                        break;
+
+                    case 'json':
                         $this->render_json_field( $field_key, $field_id, $field, $value );
                         break;
 
@@ -394,6 +425,29 @@ class AppSettings {
             esc_attr( isset( $field['placeholder'] ) ? $field['placeholder'] : '' ),
             esc_textarea( (string) $value )
         );
+    }
+
+    protected function render_secret_json_field( $field_key, $field_id, $field, $configured ) {
+        $editor_id = $field_id . '-editor';
+        ?>
+        <div class="directorist-app-toolkit-credential" data-credential>
+            <div class="directorist-app-toolkit-credential__status" data-credential-status <?php echo $configured ? '' : 'hidden'; ?>>
+                <strong><?php esc_html_e( 'Credential saved', 'directorist-app-toolkit' ); ?></strong>
+                <button type="button" class="button" data-credential-replace
+                    aria-expanded="false" aria-controls="<?php echo esc_attr( $editor_id ); ?>"
+                    data-replace-label="<?php esc_attr_e( 'Replace key', 'directorist-app-toolkit' ); ?>"
+                    data-cancel-label="<?php esc_attr_e( 'Cancel replacement', 'directorist-app-toolkit' ); ?>">
+                    <?php esc_html_e( 'Replace key', 'directorist-app-toolkit' ); ?>
+                </button>
+            </div>
+            <div id="<?php echo esc_attr( $editor_id ); ?>" data-credential-editor <?php echo $configured ? 'hidden' : ''; ?>>
+                <textarea class="large-text code directorist-app-toolkit-json-editor"
+                    id="<?php echo esc_attr( $field_id ); ?>" name="settings[<?php echo esc_attr( $field_key ); ?>]"
+                    rows="10" spellcheck="false" autocomplete="off" placeholder="<?php echo esc_attr( $field['placeholder'] ); ?>"
+                    data-secret-json <?php disabled( $configured ); ?>></textarea>
+            </div>
+        </div>
+        <?php
     }
 
     /**
@@ -512,6 +566,16 @@ class AppSettings {
             </div>
         </div>
         <?php
+    }
+
+    protected function get_tabs() {
+        $tabs = Settings_Helper::get_tabs();
+
+        if ( Notifications::can_send() ) {
+            $tabs[ Notifications::TAB ] = [ 'label' => __( 'Notifications', 'directorist-app-toolkit' ) ];
+        }
+
+        return $tabs;
     }
 
     /**

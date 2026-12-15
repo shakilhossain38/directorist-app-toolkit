@@ -10,7 +10,7 @@ defined( 'ABSPATH' ) || exit;
  * Stores and retrieves per-user notification records in WordPress.
  */
 class Notifications_Repository {
-	private const SCHEMA_VERSION = '1';
+	private const SCHEMA_VERSION = '2';
 	private const SCHEMA_OPTION = 'directorist_app_notifications_schema';
 
 	/**
@@ -41,6 +41,7 @@ class Notifications_Repository {
 		$sql = "CREATE TABLE {$table} (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
 			user_id bigint(20) unsigned NOT NULL,
+			broadcast_id char(36) DEFAULT NULL,
 			type varchar(100) NOT NULL DEFAULT '',
 			title text NOT NULL,
 			body text NOT NULL,
@@ -53,14 +54,16 @@ class Notifications_Repository {
 			updated_at datetime NOT NULL,
 			PRIMARY KEY  (id),
 			KEY user_created (user_id, created_at),
-			KEY user_seen (user_id, seen)
+			KEY user_seen (user_id, seen),
+			UNIQUE KEY user_broadcast (user_id, broadcast_id)
 		) {$charset};";
 
 		dbDelta( $sql );
 		$installed = $wpdb->get_var(
 			$wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) )
 		);
-		if ( $installed === $table ) {
+		$broadcast_index = $installed === $table ? $wpdb->get_var( "SHOW INDEX FROM {$table} WHERE Key_name = 'user_broadcast'" ) : null;
+		if ( $broadcast_index ) {
 			update_option( self::SCHEMA_OPTION, self::SCHEMA_VERSION, false );
 		}
 	}
@@ -82,24 +85,39 @@ class Notifications_Repository {
 			);
 		}
 
+		$broadcast_id = $notification['broadcast_id'] ?? null;
+		if ( $broadcast_id ) {
+			$table = self::table_name();
+			$existing = $wpdb->get_var( $wpdb->prepare(
+				"SELECT id FROM {$table} WHERE user_id = %d AND broadcast_id = %s",
+				$user_id,
+				$broadcast_id
+			) );
+			if ( $existing ) {
+				return absint( $existing );
+			}
+		}
+
 		$now = current_time( 'mysql', true );
-		$saved = $wpdb->insert(
-			self::table_name(),
-			[
-				'user_id'         => $user_id,
-				'type'            => isset( $notification['type'] ) ? sanitize_key( $notification['type'] ) : '',
-				'title'           => isset( $notification['title'] ) ? sanitize_text_field( $notification['title'] ) : '',
-				'body'            => isset( $notification['body'] ) ? sanitize_textarea_field( $notification['body'] ) : '',
-				'data'            => wp_json_encode( isset( $notification['data'] ) && is_array( $notification['data'] ) ? $notification['data'] : [] ),
-				'image_icon'      => isset( $notification['image_icon'] ) ? esc_url_raw( $notification['image_icon'] ) : '',
-				'font_icon'       => isset( $notification['font_icon'] ) ? sanitize_text_field( $notification['font_icon'] ) : '',
-				'font_icon_color' => isset( $notification['font_icon_color'] ) ? sanitize_hex_color( $notification['font_icon_color'] ) : '',
-				'seen'            => 0,
-				'created_at'      => $now,
-				'updated_at'      => $now,
-			],
-			[ '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%s', '%s' ]
-		);
+		$values = [
+			'user_id'         => $user_id,
+			'type'            => isset( $notification['type'] ) ? sanitize_key( $notification['type'] ) : '',
+			'title'           => isset( $notification['title'] ) ? sanitize_text_field( $notification['title'] ) : '',
+			'body'            => isset( $notification['body'] ) ? sanitize_textarea_field( $notification['body'] ) : '',
+			'data'            => wp_json_encode( isset( $notification['data'] ) && is_array( $notification['data'] ) ? $notification['data'] : [] ),
+			'image_icon'      => isset( $notification['image_icon'] ) ? esc_url_raw( $notification['image_icon'] ) : '',
+			'font_icon'       => isset( $notification['font_icon'] ) ? sanitize_text_field( $notification['font_icon'] ) : '',
+			'font_icon_color' => isset( $notification['font_icon_color'] ) ? sanitize_hex_color( $notification['font_icon_color'] ) : '',
+			'seen'            => 0,
+			'created_at'      => $now,
+			'updated_at'      => $now,
+		];
+		$formats = [ '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%s', '%s' ];
+		if ( $broadcast_id ) {
+			$values['broadcast_id'] = $broadcast_id;
+			$formats[] = '%s';
+		}
+		$saved = $wpdb->insert( self::table_name(), $values, $formats );
 
 		if ( false === $saved ) {
 			return new WP_Error(

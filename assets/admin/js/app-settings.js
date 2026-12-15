@@ -8,6 +8,25 @@ jQuery(function ($) {
 
     var $tabLinks = $page.find('.directorist-app-toolkit-settings__tabs .nav-tab');
     var $tabPanels = $page.find('.directorist-app-toolkit-tab-panel');
+    var $fieldHelp = $page.find('.directorist-app-toolkit-field-help');
+
+    $(document).on('click', function (event) {
+        var $clickedHelp = $(event.target).closest($fieldHelp);
+        $fieldHelp.filter('[open]').not($clickedHelp).prop('open', false);
+    }).on('keydown', function (event) {
+        if (event.key !== 'Escape' || event.isDefaultPrevented()) {
+            return;
+        }
+
+        var $openHelp = $fieldHelp.filter('[open]');
+        if (!$openHelp.length) {
+            return;
+        }
+
+        $openHelp.prop('open', false);
+        $(event.target).closest($openHelp).children('summary').trigger('focus');
+    });
+
 
     function activateTab(tabKey, updateHash) {
         if (!tabKey) {
@@ -128,6 +147,31 @@ jQuery(function ($) {
         syncMediaPreview($field);
     }
 
+    function setCredentialEditor($credential, editing) {
+        var $button = $credential.find('[data-credential-replace]');
+        var $field = $credential.find('[data-secret-json]');
+
+        $credential.find('[data-credential-editor]').prop('hidden', !editing);
+        $button.attr('aria-expanded', String(editing))
+            .text($button.attr(editing ? 'data-cancel-label' : 'data-replace-label'));
+        $field.prop('disabled', !editing);
+
+        if (!editing) {
+            $field.val('');
+        }
+    }
+
+    $page.on('click', '[data-credential-replace]', function () {
+        var $button = $(this);
+        var $credential = $button.closest('[data-credential]');
+        var editing = $button.attr('aria-expanded') !== 'true';
+
+        setCredentialEditor($credential, editing);
+        if (editing) {
+            $credential.find('[data-secret-json]').trigger('focus');
+        }
+    });
+
     $page.find('.directorist-app-toolkit-color-picker').wpColorPicker();
     $page.find('.directorist-app-toolkit-media-field').each(function () {
         bindMediaField($(this));
@@ -156,6 +200,14 @@ jQuery(function ($) {
             data: $form.serialize()
         }).done(function (response) {
             if (response && response.success) {
+                $form.find('[data-credential]').each(function () {
+                    var $credential = $(this);
+                    var $status = $credential.find('[data-credential-status]');
+                    if (!$status.prop('hidden') || $credential.find('[data-secret-json]').val().trim()) {
+                        $status.prop('hidden', false);
+                        setCredentialEditor($credential, false);
+                    }
+                });
                 setFeedback($form, 'success', response.data && response.data.message ? response.data.message : '');
             } else {
                 setFeedback($form, 'error', response && response.data && response.data.message ? response.data.message : (config.i18n && config.i18n.genericError ? config.i18n.genericError : 'Something went wrong. Please try again.'));

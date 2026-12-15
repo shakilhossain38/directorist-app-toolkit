@@ -2,8 +2,10 @@
 
 namespace DirectoristAppToolkit\Controller\Notification\Order_Notification;
 
+use Directorist\Order\Mutation;
 use DirectoristAppToolkit\Controller\Notification\Helper\Fcm_Sender;
 use DirectoristAppToolkit\Controller\Notification\Helper\Notifications_Repository;
+use DirectoristAppToolkit\Helper\App_Settings;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -14,8 +16,11 @@ class Init {
 
 	private $native_checkout_device = '';
 
+	private $payment_activity_notices = [];
+
 	public function __construct() {
 		add_action( 'directorist_order_activity_after_commit', [ $this, 'on_order_activity' ], 10, 4 );
+		add_action( 'directorist_checkout_payment_initiated', [ $this, 'on_checkout_payment_initiated' ], 10, 3 );
 		add_action( 'after_schedule_package_expiration', [ $this, 'on_expiration_scheduled' ] );
 		add_action( 'directorist_package_expiry_warning', [ $this, 'on_expiry_warning' ] );
 		add_action( self::DEFERRED_PUSH, [ $this, 'send_deferred_push' ], 10, 3 );
@@ -24,22 +29,83 @@ class Init {
 		add_action( 'directorist_payment_receipt_before_order_details', [ $this, 'render_checkout_confirmation' ] );
 	}
 
+	public function on_checkout_payment_initiated( $order, $checkout_type, $request ) {
+		$order_id = $order->get_id();
+		$gateway  = (string) $request->get_param( 'payment_gateway' );
+
+		if ( class_exists( Mutation::class ) && Mutation::in_transaction() ) {
+			Mutation::defer_until_commit( 'app_order_pending:' . $order_id, function () use ( $order_id, $gateway ) {
+				$this->notify_pending_order( $order_id, $gateway );
+			} );
+			return;
+		}
+
+		$this->notify_pending_order( $order_id, $gateway );
+	}
+
+	private function notify_pending_order( $order_id, $gateway ) {
+		$order = directorist_order_repository()->get_by_id( $order_id );
+		if ( ! $order || 'pending' !== $order->status || ! $order->user_id ) {
+			return;
+		}
+
+		// A retry can initiate another payment for the same order.
+		$key = 'directorist_app_order_placed_' . $order_id;
+		if ( ! add_option( $key, 1, '', false ) ) {
+			return;
+		}
+
+		$id = $this->deliver(
+			(int) $order->user_id,
+			'order_pending_payment',
+			__( 'Order placed', 'directorist-app-toolkit' ),
+			/* translators: %d: order number. */
+			sprintf( __( 'Order #%d is awaiting payment confirmation.', 'directorist-app-toolkit' ), $order_id ),
+			[ 'order_id' => (string) $order_id ]
+		);
+
+		if ( ! $id ) {
+			delete_option( $key );
+			return;
+		}
+
+		if ( 'bank_transfer' === $gateway || App_Settings::get_setting( 'app_notify_admin_online_orders', false ) ) {
+			$this->notify_order_admins(
+				$order_id,
+				(int) $order->user_id,
+				'admin_order_placed',
+				__( 'New order placed', 'directorist-app-toolkit' ),
+				/* translators: %d: order number. */
+				sprintf( __( 'Order #%d was placed and is awaiting payment confirmation.', 'directorist-app-toolkit' ), $order_id )
+			);
+		}
+	}
+
 	public function on_order_activity( $activity_id, $order_id, $activity_type, $data ) {
 		if ( ! empty( $data['imported'] ) ) {
 			return;
 		}
 
-		$status = $data['new_status'] ?? '';
-		if ( 'order_status_updated' === $activity_type && 'paid' === $status ) {
-			$type = 'payment_confirmed';
-		} elseif ( 'failed' === $status && in_array( $activity_type, [ 'order_status_updated', 'payment_status_updated' ], true ) ) {
-			if ( 'order_status_updated' === $activity_type ) {
-				$payment = directorist_payment_repository()->get_last_payment( $order_id );
-				if ( $payment && 'failed' === $payment->status ) {
-					// The payment transition already handles this kind of failure.
-					return;
-				}
+		$order_status_types = [
+			'paid'      => 'payment_confirmed',
+			'pending'   => 'order_pending_payment',
+			'refunded'  => 'order_refunded',
+			'failed'    => 'payment_failed',
+			'cancelled' => 'order_cancelled',
+			'unpaid'    => 'order_unpaid',
+			'expired'   => 'order_expired',
+		];
+		$status             = $data['new_status'] ?? '';
+
+		if ( 'order_status_updated' === $activity_type ) {
+			$type = $order_status_types[ $status ] ?? '';
+			// Payment and refund activities dispatch before the order transition they cause.
+			$already_notified = ( $this->payment_activity_notices[ $order_id ] ?? '' ) === $status;
+			unset( $this->payment_activity_notices[ $order_id ] );
+			if ( ! $type || $already_notified ) {
+				return;
 			}
+		} elseif ( 'payment_status_updated' === $activity_type && 'failed' === $status ) {
 			$type = 'payment_failed';
 		} elseif ( in_array( $activity_type, [ 'refund_added', 'refund_updated' ], true ) && 'paid' === $status ) {
 			$type = 'refund_issued';
@@ -68,11 +134,36 @@ class Init {
 				/* translators: %d: order number. */
 				__( 'A refund was issued for order #%d.', 'directorist-app-toolkit' ),
 			],
+			'order_pending_payment' => [
+				__( 'Order pending', 'directorist-app-toolkit' ),
+				/* translators: %d: order number. */
+				__( 'Order #%d is awaiting payment confirmation.', 'directorist-app-toolkit' ),
+			],
+			'order_refunded' => [
+				__( 'Order marked refunded', 'directorist-app-toolkit' ),
+				/* translators: %d: order number. */
+				__( 'Order #%d was marked refunded.', 'directorist-app-toolkit' ),
+			],
+			'order_cancelled' => [
+				__( 'Order cancelled', 'directorist-app-toolkit' ),
+				/* translators: %d: order number. */
+				__( 'Order #%d was cancelled.', 'directorist-app-toolkit' ),
+			],
+			'order_unpaid' => [
+				__( 'Order unpaid', 'directorist-app-toolkit' ),
+				/* translators: %d: order number. */
+				__( 'Payment is outstanding for order #%d.', 'directorist-app-toolkit' ),
+			],
+			'order_expired' => [
+				__( 'Order expired', 'directorist-app-toolkit' ),
+				/* translators: %d: order number. */
+				__( 'Order #%d has expired.', 'directorist-app-toolkit' ),
+			],
 		];
 		[ $title, $template ] = $messages[ $type ];
 		$device = 'payment_confirmed' === $type ? $this->get_checkout_device( (int) $order->user_id ) : '';
 
-		$this->deliver(
+		$notification_id = $this->deliver(
 			(int) $order->user_id,
 			$type,
 			$title,
@@ -80,6 +171,51 @@ class Init {
 			[ 'order_id' => (string) $order_id ],
 			$device
 		);
+
+		if ( $notification_id && 'order_status_updated' !== $activity_type ) {
+			if ( 'refund_issued' === $type && 'refunded' === $order->status ) {
+				$this->payment_activity_notices[ $order_id ] = 'refunded';
+			} elseif ( 'payment_failed' === $type && 'failed' === $order->status ) {
+				$this->payment_activity_notices[ $order_id ] = 'failed';
+			}
+		}
+
+		if ( 'payment_confirmed' === $type ) {
+			$this->notify_admins_of_payment( $order_id, (int) $order->user_id );
+		}
+	}
+
+	private function notify_admins_of_payment( $order_id, $buyer_id ) {
+		$payment = directorist_payment_repository()->get_last_payment( $order_id );
+		if ( ! $payment || 'paid' !== $payment->status || (float) $payment->amount <= 0 ) {
+			return;
+		}
+
+		$this->notify_order_admins(
+			$order_id,
+			$buyer_id,
+			'admin_payment_received',
+			__( 'Payment received', 'directorist-app-toolkit' ),
+			/* translators: %d: order number. */
+			sprintf( __( 'A payment was received for order #%d.', 'directorist-app-toolkit' ), $order_id )
+		);
+	}
+
+	private function notify_order_admins( $order_id, $buyer_id, $type, $title, $body ) {
+		$admins = get_users( [ 'role' => 'administrator', 'exclude' => [ $buyer_id ], 'fields' => 'ID' ] );
+		foreach ( $admins as $admin_id ) {
+			if ( ! user_can( $admin_id, 'manage_options' ) ) {
+				continue;
+			}
+
+			$this->deliver(
+				(int) $admin_id,
+				$type,
+				$title,
+				$body,
+				[ 'order_id' => (string) $order_id ]
+			);
+		}
 	}
 
 	public function on_expiration_scheduled( $package ) {
