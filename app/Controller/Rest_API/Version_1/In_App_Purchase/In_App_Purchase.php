@@ -73,79 +73,205 @@ class In_App_Purchase extends Rest_Base {
     }
 
     public function purchase( WP_REST_Request $request ) {
-        $context = $this->get_plan_context( $request );
-
-        if ( is_wp_error( $context ) ) {
-            return $context;
-        }
-
         $payment = $request->get_param( 'payment' );
         if ( ! is_array( $payment ) ) {
             return new WP_Error( 'directorist_app_iap_payment_required', __( 'A payment verification object is required.', 'directorist-app-toolkit' ), [ 'status' => 400 ] );
         }
 
-        $verifier = new Apple_Purchase_Verifier();
-
         try {
-            $verification = $verifier->verify( $payment, $context, get_current_user_id() );
+            $verification = ( new Apple_Purchase_Verifier() )->verify( $payment, get_current_user_id() );
         } catch ( \Throwable $exception ) {
-            $verification = $this->exception_to_error( $exception );
+            return $this->exception_to_error( $exception );
         }
 
         if ( is_wp_error( $verification ) ) {
             return $verification;
         }
 
-        // Use the same verified price and currency when creating the order and recording its payment.
+        $transaction_id = $verification['transaction_id'];
+        if ( ! IAP_Helper::lock_transaction( $transaction_id ) ) {
+            return new WP_Error( 'directorist_app_iap_transaction_busy', __( 'The purchase is being processed. Please try again.', 'directorist-app-toolkit' ), [ 'status' => 503 ] );
+        }
+
+        try {
+            return $this->process_transaction( $request, $verification );
+        } catch ( \Throwable $exception ) {
+            return $this->exception_to_error( $exception, 500 );
+        } finally {
+            IAP_Helper::unlock_transaction( $transaction_id );
+        }
+    }
+
+    private function process_transaction( WP_REST_Request $request, array $verification ) {
+        $transaction_id = $verification['transaction_id'];
+        $claim          = IAP_Helper::get_transaction( $transaction_id );
+        $checkout       = [
+            'listing_id'        => (int) $request->get_param( 'listing_id' ),
+            'is_featured'       => (bool) $request->get_param( 'is_featured' ),
+            'plan_reassignment' => '1' === (string) $request->get_param( 'plan_reassignment' ),
+            'listing_renewal'   => '1' === (string) $request->get_param( 'listing_renewal' ),
+        ];
+
+        if ( null !== $claim ) {
+            if ( ! is_array( $claim )
+                || get_current_user_id() !== (int) ( $claim['user_id'] ?? 0 )
+                || (int) $request['id'] !== (int) ( $claim['plan_id'] ?? 0 )
+                || ( isset( $claim['checkout'] ) && $checkout !== $claim['checkout'] )
+                || ( isset( $claim['context'] ) && ! hash_equals( (string) $claim['context']['product_id'], $verification['product_id'] ) )
+                || ( isset( $claim['environment'] ) && $claim['environment'] !== $verification['environment'] )
+            ) {
+                return $this->transaction_already_used();
+            }
+
+            if ( isset( $claim['completed'] ) ) {
+                return $this->purchase_response( $claim['order_type'], $claim['completed'] );
+            }
+
+            $existing = $this->find_directorist_payment( $claim, $transaction_id );
+            if ( is_wp_error( $existing ) ) {
+                return $existing;
+            }
+            if ( $existing ) {
+                return $this->purchase_response( $claim['order_type'], $existing );
+            }
+        }
+
+        // A saved checkout has already passed plan and listing validation.
+        $context = $claim['context'] ?? $this->get_plan_context( $request );
+        if ( is_wp_error( $context ) ) {
+            return $context;
+        }
+
+        if ( ! hash_equals( (string) $context['product_id'], $verification['product_id'] ) ) {
+            return new WP_Error( 'directorist_app_iap_apple_verification_failed', __( 'The Apple transaction product does not match this plan.', 'directorist-app-toolkit' ), [ 'status' => 422 ] );
+        }
+
+        $verification['amount']     = $verification['amount'] ?? (string) $context['expected_amount'];
+        $verification['currency']   = $verification['currency'] ?? strtoupper( (string) $context['currency'] );
         $context['expected_amount'] = $verification['amount'];
         $context['currency']        = $verification['currency'];
 
-        try {
-            $pending = apply_filters( 'directorist_app_toolkit_iap_create_pending_order', null, $context, $request );
-        } catch ( \Throwable $exception ) {
-            return $this->exception_to_error( $exception );
+        if ( null === $claim ) {
+            $claim = $this->create_transaction_order( $request, $context, $checkout, $verification );
+            if ( is_wp_error( $claim ) ) {
+                return $claim;
+            }
         }
 
-        if ( is_wp_error( $pending ) ) {
-            return $pending;
-        }
-
-        if ( ! is_array( $pending ) || empty( $pending['order_id'] ) ) {
-            return new WP_Error( 'directorist_app_iap_order_not_created', __( 'The pricing-plan provider could not create a pending order.', 'directorist-app-toolkit' ), [ 'status' => 500 ] );
-        }
-
-        $claim = [
-            'user_id'        => get_current_user_id(),
-            'plan_id'        => (int) $request['id'],
-            'order_type'     => $context['order_type'],
-            'order_id'       => (int) $pending['order_id'],
-            'transaction_id' => $verification['transaction_id'],
-            'created_at'     => current_time( 'mysql', true ),
+        $pending = $claim['pending'] ?? [
+            'order_type' => $claim['order_type'],
+            'order_id'   => (int) $claim['order_id'],
         ];
 
-        if ( ! IAP_Helper::claim_transaction( $verification['transaction_id'], $claim ) ) {
-            $error = new WP_Error( 'directorist_app_iap_transaction_already_used', __( 'This store transaction has already been used.', 'directorist-app-toolkit' ), [ 'status' => 409 ] );
-            do_action( 'directorist_app_toolkit_iap_fail_order', $pending, $error, $context, $request );
-            return $error;
-        }
-
-        try {
-            $completed = apply_filters( 'directorist_app_toolkit_iap_complete_order', null, $pending, $verification, $context, $request );
-        } catch ( \Throwable $exception ) {
-            $error = $this->exception_to_error( $exception );
-            do_action( 'directorist_app_toolkit_iap_fail_order', $pending, $error, $context, $request );
-            return $error;
-        }
-
+        $completed = apply_filters( 'directorist_app_toolkit_iap_complete_order', null, $pending, $verification, $context, $request );
         if ( is_wp_error( $completed ) ) {
-            do_action( 'directorist_app_toolkit_iap_fail_order', $pending, $completed, $context, $request );
             return $completed;
         }
+        if ( ! $completed ) {
+            return new WP_Error( 'directorist_app_iap_order_not_completed', __( 'The purchase order could not be completed. Please try again.', 'directorist-app-toolkit' ), [ 'status' => 503 ] );
+        }
 
+        if ( 'directorist' === $claim['order_type'] && function_exists( 'directorist_order_repository' ) ) {
+            $order = $this->find_directorist_payment( $claim, $transaction_id );
+            if ( is_wp_error( $order ) ) {
+                return $order;
+            }
+            if ( ! $order ) {
+                return new WP_Error( 'directorist_app_iap_order_not_completed', __( 'The purchase order could not be completed. Please try again.', 'directorist-app-toolkit' ), [ 'status' => 503 ] );
+            }
+            $completed = $order;
+        } else {
+            $claim['completed'] = $completed;
+            if ( ! IAP_Helper::update_transaction( $transaction_id, $claim ) ) {
+                throw new \RuntimeException( __( 'The completed purchase could not be saved.', 'directorist-app-toolkit' ), 503 );
+            }
+        }
+
+        return $this->purchase_response( $claim['order_type'], $completed );
+    }
+
+    private function create_transaction_order( WP_REST_Request $request, array $context, array $checkout, array $verification ) {
+        $order_error = null;
+        $create = function () use ( $request, $context, $checkout, $verification, &$order_error ) {
+            $pending = apply_filters( 'directorist_app_toolkit_iap_create_pending_order', null, $context, $request );
+            if ( is_wp_error( $pending ) ) {
+                $order_error = $pending;
+                throw new \RuntimeException( 'The provider did not create an order.' );
+            }
+            if ( ! is_array( $pending ) || empty( $pending['order_id'] ) ) {
+                throw new \RuntimeException( __( 'The pricing-plan provider could not create a pending order.', 'directorist-app-toolkit' ), 500 );
+            }
+
+            $claim = [
+                'user_id'        => get_current_user_id(),
+                'plan_id'        => (int) $request['id'],
+                'order_type'     => $context['order_type'],
+                'order_id'       => (int) $pending['order_id'],
+                'transaction_id' => $verification['transaction_id'],
+                'environment'    => $verification['environment'],
+                'created_at'     => current_time( 'mysql', true ),
+                'checkout'       => $checkout,
+                'context'        => $context,
+                'pending'        => $pending,
+            ];
+
+            if ( ! IAP_Helper::claim_transaction( $claim['transaction_id'], $claim ) ) {
+                throw new \RuntimeException( __( 'The purchase record could not be saved.', 'directorist-app-toolkit' ), 503 );
+            }
+
+            return $claim;
+        };
+
+        try {
+            if ( 'directorist' === $context['order_type'] && class_exists( '\Directorist\Order\Mutation' ) ) {
+                return \Directorist\Order\Mutation::run( $create );
+            }
+
+            return $create();
+        } catch ( \Throwable $exception ) {
+            return $order_error ?? $this->exception_to_error( $exception, 500 );
+        }
+    }
+
+    private function find_directorist_payment( array $claim, $transaction_id ) {
+        if ( 'directorist' !== $claim['order_type'] || ! function_exists( 'directorist_order_repository' ) ) {
+            return null;
+        }
+
+        $repository = directorist_order_repository();
+        $order      = $repository->single( (int) $claim['order_id'] );
+        if ( ! $order || (int) $order->user_id !== (int) $claim['user_id'] || (int) $order->ref !== (int) $claim['plan_id'] ) {
+            return $this->transaction_already_used();
+        }
+
+        foreach ( $order->payments as $payment ) {
+            if ( 'apple_in_app_purchase' !== $payment->method || $transaction_id !== (string) $payment->transaction_id ) {
+                continue;
+            }
+            if ( 'paid' === $payment->status && 'paid' === $order->status ) {
+                return $order;
+            }
+
+            // Preserve the recorded payment and avoid charging the order twice.
+            return new WP_Error( 'directorist_app_iap_order_requires_review', __( 'A payment was recorded for this order. Please contact support to check its status.', 'directorist-app-toolkit' ), [ 'status' => 409 ] );
+        }
+
+        if ( 'pending' !== $order->status && ! ( 'failed' === $order->status && ! isset( $claim['context'] ) ) ) {
+            return $this->transaction_already_used();
+        }
+
+        return null;
+    }
+
+    private function transaction_already_used() {
+        return new WP_Error( 'directorist_app_iap_transaction_already_used', __( 'This store transaction has already been used.', 'directorist-app-toolkit' ), [ 'status' => 409 ] );
+    }
+
+    private function purchase_response( $order_type, $order ) {
         return rest_ensure_response(
             [
-                'order_type' => $context['order_type'],
-                'data'       => $completed,
+                'order_type' => $order_type,
+                'data'       => $order,
             ]
         );
     }
@@ -208,10 +334,10 @@ class In_App_Purchase extends Rest_Base {
         ];
     }
 
-    private function exception_to_error( \Throwable $exception ) {
+    private function exception_to_error( \Throwable $exception, $fallback_status = 400 ) {
         $status = (int) $exception->getCode();
         if ( $status < 400 || $status > 599 ) {
-            $status = 400;
+            $status = $fallback_status;
         }
 
         return new WP_Error( 'directorist_app_iap_request_failed', $exception->getMessage(), [ 'status' => $status ] );

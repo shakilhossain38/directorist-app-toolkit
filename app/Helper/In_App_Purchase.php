@@ -36,9 +36,63 @@ class In_App_Purchase {
         return ! is_wp_error( $expected_nanos ) && (int) $expected_nanos === (int) $actual;
     }
 
-    public static function claim_transaction( $transaction_id, array $record ) {
-        $key = 'directorist_app_iap_tx_' . hash( 'sha256', 'apple|' . $transaction_id );
+    public static function transaction_key( $transaction_id ) {
+        return 'directorist_app_iap_tx_' . hash( 'sha256', 'apple|' . $transaction_id );
+    }
 
-        return add_option( $key, $record, '', false );
+    public static function get_transaction( $transaction_id ) {
+        global $wpdb;
+
+        // The purchase lock protects the database row, so read it without an option cache.
+        $key   = self::transaction_key( $transaction_id );
+        $value = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $key ) );
+        if ( $wpdb->last_error ) {
+            throw new \RuntimeException( __( 'The purchase record could not be read.', 'directorist-app-toolkit' ), 503 );
+        }
+
+        return null === $value ? null : maybe_unserialize( $value );
+    }
+
+    public static function claim_transaction( $transaction_id, array $record ) {
+        global $wpdb;
+
+        return 1 === $wpdb->insert(
+            $wpdb->options,
+            [
+                'option_name'  => self::transaction_key( $transaction_id ),
+                'option_value' => maybe_serialize( $record ),
+                'autoload'     => 'no',
+            ]
+        );
+    }
+
+    public static function update_transaction( $transaction_id, array $record ) {
+        global $wpdb;
+
+        return 1 === $wpdb->update(
+            $wpdb->options,
+            [ 'option_value' => maybe_serialize( $record ) ],
+            [ 'option_name' => self::transaction_key( $transaction_id ) ]
+        );
+    }
+
+    public static function lock_transaction( $transaction_id ) {
+        global $wpdb;
+
+        $lock = self::transaction_lock_name( $transaction_id );
+        return 1 === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', $lock ) );
+    }
+
+    public static function unlock_transaction( $transaction_id ) {
+        global $wpdb;
+
+        $lock = self::transaction_lock_name( $transaction_id );
+        $wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+    }
+
+    private static function transaction_lock_name( $transaction_id ) {
+        global $wpdb;
+
+        return 'directorist_iap_' . md5( DB_NAME . ':' . $wpdb->prefix . ':' . $transaction_id );
     }
 }
