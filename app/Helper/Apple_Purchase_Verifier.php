@@ -20,12 +20,10 @@ class Apple_Purchase_Verifier {
         }
 
         $bundle_id   = (string) App_Settings::get_setting( 'app_iap_apple_bundle_id', '' );
-        $environment = $test_mode ? 'Sandbox' : 'Production';
-        if ( $test_mode && 'Xcode' === ( $decoded['environment'] ?? '' ) ) {
-            $environment = 'Xcode';
-        }
+        // An Xcode payload reaches this point only after local certificate and signature verification.
+        $is_xcode    = $test_mode && 'Xcode' === ( $decoded['environment'] ?? '' );
+        $environment = $is_xcode ? 'Xcode' : ( $test_mode ? 'Sandbox' : 'Production' );
         $account     = In_App_Purchase::get_account_token( $user_id );
-        $price_nanos = isset( $decoded['price'] ) ? (int) $decoded['price'] * 1000000 : -1;
 
         $checks = [
             [ ! empty( $bundle_id ) && hash_equals( $bundle_id, (string) ( $decoded['bundleId'] ?? '' ) ), __( 'The Apple transaction bundle ID does not match this app.', 'directorist-app-toolkit' ) ],
@@ -33,8 +31,6 @@ class Apple_Purchase_Verifier {
             [ hash_equals( $environment, (string) ( $decoded['environment'] ?? '' ) ), __( 'The Apple transaction environment does not match Test Mode.', 'directorist-app-toolkit' ) ],
             [ hash_equals( $account, strtolower( (string) ( $decoded['appAccountToken'] ?? '' ) ) ), __( 'The Apple transaction is not assigned to the current user.', 'directorist-app-toolkit' ) ],
             [ empty( $decoded['revocationDate'] ), __( 'The Apple transaction has been revoked.', 'directorist-app-toolkit' ) ],
-            [ In_App_Purchase::amounts_match( $context['expected_amount'], $price_nanos ), __( 'The amount paid through Apple does not match the plan price.', 'directorist-app-toolkit' ) ],
-            [ hash_equals( strtoupper( (string) $context['currency'] ), strtoupper( (string) ( $decoded['currency'] ?? '' ) ) ), __( 'The Apple transaction currency does not match the plan currency.', 'directorist-app-toolkit' ) ],
         ];
 
         foreach ( $checks as $check ) {
@@ -47,11 +43,26 @@ class Apple_Purchase_Verifier {
             return new \WP_Error( 'directorist_app_iap_apple_transaction_missing', __( 'The Apple transaction ID is missing.', 'directorist-app-toolkit' ), [ 'status' => 422 ] );
         }
 
+        if ( $is_xcode ) {
+            $amount   = (string) $context['expected_amount'];
+            $currency = strtoupper( (string) $context['currency'] );
+        } else {
+            $price    = $decoded['price'] ?? null;
+            $currency = $decoded['currency'] ?? null;
+
+            if ( ! is_int( $price ) || $price < 0 || ! is_string( $currency ) || ! preg_match( '/^[A-Z]{3}$/D', $currency ) ) {
+                return $this->error( __( 'The Apple transaction price or currency is missing or invalid.', 'directorist-app-toolkit' ) );
+            }
+
+            // Apple signs the transaction price in thousandths of the currency unit.
+            $amount = sprintf( '%d.%03d', intdiv( $price, 1000 ), $price % 1000 );
+        }
+
         return [
             'platform'       => 'apple',
             'transaction_id' => (string) $decoded['transactionId'],
-            'amount'         => (string) $context['expected_amount'],
-            'currency'       => strtoupper( (string) $decoded['currency'] ),
+            'amount'         => $amount,
+            'currency'       => $currency,
             'environment'    => $environment,
         ];
     }

@@ -84,6 +84,22 @@ class In_App_Purchase extends Rest_Base {
             return new WP_Error( 'directorist_app_iap_payment_required', __( 'A payment verification object is required.', 'directorist-app-toolkit' ), [ 'status' => 400 ] );
         }
 
+        $verifier = new Apple_Purchase_Verifier();
+
+        try {
+            $verification = $verifier->verify( $payment, $context, get_current_user_id() );
+        } catch ( \Throwable $exception ) {
+            $verification = $this->exception_to_error( $exception );
+        }
+
+        if ( is_wp_error( $verification ) ) {
+            return $verification;
+        }
+
+        // Use the same verified price and currency when creating the order and recording its payment.
+        $context['expected_amount'] = $verification['amount'];
+        $context['currency']        = $verification['currency'];
+
         try {
             $pending = apply_filters( 'directorist_app_toolkit_iap_create_pending_order', null, $context, $request );
         } catch ( \Throwable $exception ) {
@@ -96,19 +112,6 @@ class In_App_Purchase extends Rest_Base {
 
         if ( ! is_array( $pending ) || empty( $pending['order_id'] ) ) {
             return new WP_Error( 'directorist_app_iap_order_not_created', __( 'The pricing-plan provider could not create a pending order.', 'directorist-app-toolkit' ), [ 'status' => 500 ] );
-        }
-
-        $verifier = new Apple_Purchase_Verifier();
-
-        try {
-            $verification = $verifier->verify( $payment, $context, get_current_user_id() );
-        } catch ( \Throwable $exception ) {
-            $verification = $this->exception_to_error( $exception );
-        }
-
-        if ( is_wp_error( $verification ) ) {
-            do_action( 'directorist_app_toolkit_iap_fail_order', $pending, $verification, $context, $request );
-            return $verification;
         }
 
         $claim = [
