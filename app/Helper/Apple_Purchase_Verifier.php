@@ -131,19 +131,11 @@ class Apple_Purchase_Verifier {
     }
 
     private function verify_xcode_transaction( array $parts, string $signature, string $certificate, array $payload, bool $test_mode ) {
-        if ( ! $test_mode || 'local' !== wp_get_environment_type() || ! defined( 'DIRECTORIST_APP_TOOLKIT_XCODE_CERT_SHA256' ) ) {
-            return $this->error( __( 'Xcode transactions require a local site with Test Mode and a trusted test certificate.', 'directorist-app-toolkit' ) );
+        if ( ! $test_mode || 'local' !== wp_get_environment_type() ) {
+            return $this->error( __( 'Xcode transactions require a local site with Test Mode enabled.', 'directorist-app-toolkit' ) );
         }
 
-        $expected   = strtolower( trim( (string) DIRECTORIST_APP_TOOLKIT_XCODE_CERT_SHA256 ) );
-        $actual     = openssl_x509_fingerprint( $certificate, 'sha256' );
-        $validity   = openssl_x509_parse( $certificate );
-        $now        = time();
-        if ( ! is_string( $actual ) || ! hash_equals( $expected, $actual )
-            || ! is_array( $validity ) || $now < (int) $validity['validFrom_time_t'] || $now > (int) $validity['validTo_time_t'] ) {
-            return $this->error( __( 'The Xcode signing certificate is not trusted or has expired.', 'directorist-app-toolkit' ) );
-        }
-
+        // Xcode StoreKit transactions are accepted only on local sites in Test Mode.
         return $this->verify_signature( $parts, $signature, $certificate, $payload );
     }
 

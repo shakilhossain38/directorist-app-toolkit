@@ -29,15 +29,16 @@ class Plan_Compatibility {
                 continue;
             }
 
-            $order = (object) $item;
-            if ( '' !== $status && $status !== ( $order->status ?? '' ) ) {
+            $order        = (object) $item;
+            $order_status = strtolower( trim( (string) ( $order->status ?? '' ) ) );
+            if ( '' !== $status && $status !== $order_status ) {
                 continue;
             }
 
             if ( 'pricing_plan' === ( $order->ref_type ?? '' ) && ! empty( $order->ref ) && function_exists( 'directorist_get_pricing_plan_by_id' ) ) {
                 $plan = directorist_get_pricing_plan_by_id( (int) $order->ref );
                 if ( $plan ) {
-                    $this->add_remaining_quota( $order, $plan );
+                    $this->add_remaining_quota( $order, $plan, $order_status );
                 }
             }
 
@@ -48,10 +49,10 @@ class Plan_Compatibility {
         return $response;
     }
 
-    private function add_remaining_quota( object $order, object $plan ): void {
+    private function add_remaining_quota( object $order, object $plan, string $order_status ): void {
         if ( 'pay_per_listing' === ( $plan->type ?? '' ) ) {
             // A paid order covers one listing until the provider assigns it.
-            $available = 'paid' === ( $order->status ?? '' ) && empty( $order->listing_id );
+            $available = 'paid' === $order_status && empty( $order->listing_id );
             $featured  = ! empty( $order->is_featured_listing ) || ! empty( $plan->is_featured );
 
             $order->remaining_listings          = (int) $available;
