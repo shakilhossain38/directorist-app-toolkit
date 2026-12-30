@@ -367,6 +367,12 @@ class App_Settings {
                     ],
                 ],
             ],
+            'filters' => [
+                'label'       => __( 'Search Filters', 'directorist-app-toolkit' ),
+                'description' => __( 'Choose the search filters shown in the app.', 'directorist-app-toolkit' ),
+                'option_key'  => 'directorist_app_toolkit_filter_settings',
+                'fields'      => [],
+            ],
             'in_app_purchase' => [
                 'label'       => __( 'In-App Purchase', 'directorist-app-toolkit' ),
                 'description' => __( 'Configure the app identifier and verification mode used for one-time Apple purchases.', 'directorist-app-toolkit' ),

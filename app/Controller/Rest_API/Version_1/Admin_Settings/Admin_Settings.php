@@ -20,6 +20,10 @@ use \WP_REST_Server;
  * Admin Settings class.
  */
 class Admin_Settings extends Rest_Base {
+	public function __construct() {
+		add_filter( 'directorist_rest_at_biz_dir_object_query', [ $this, 'filter_listing_query' ], 10, 2 );
+	}
+
 
 	protected $rest_base = 'admin-settings';
 
@@ -268,8 +272,103 @@ class Admin_Settings extends Rest_Base {
 
 		$settings['has_active_license'] = License_Manager::has_active_license();
 		$settings['pricing_plan_type']  = $this->get_pricing_plan_type();
+		$settings['app_search_filters'] = $this->get_app_search_filters();
+		$settings['app_additional_filters'] = get_option( 'directorist_app_toolkit_filter_settings', [] );
 
 		return $settings;
+	}
+
+	/** Return the currently active builder fields, in their saved order. */
+	private function get_app_search_filters() {
+		if ( ! function_exists( 'directorist_get_directories' ) ) {
+			return [];
+		}
+		$directories = directorist_get_directories();
+		if ( ! is_array( $directories ) ) {
+			return [];
+		}
+		$result = [];
+		foreach ( $directories as $directory ) {
+			$id = (int) $directory->term_id;
+			$form = get_term_meta( $id, 'search_form_fields', true );
+			$submission = get_term_meta( $id, 'submission_form_fields', true );
+			$fields = isset( $form['fields'] ) && is_array( $form['fields'] ) ? $form['fields'] : [];
+			$keys = isset( $form['groups'][1]['fields'] ) && is_array( $form['groups'][1]['fields'] ) ? $form['groups'][1]['fields'] : [];
+			$available = [];
+			foreach ( $keys as $key ) {
+				if ( ! is_string( $key ) || ! isset( $fields[ $key ] ) ) {
+					continue;
+				}
+				$field = $fields[ $key ];
+				$source = $submission['fields'][ $key ] ?? [];
+				$options = $field['options'] ?? $source['options'] ?? [];
+				if ( isset( $options['options'] ) ) {
+					$options = $options['options'];
+				}
+				$choices = [];
+				foreach ( is_array( $options ) ? $options : [] as $option ) {
+					if ( isset( $option['option_value'], $option['option_label'] ) ) {
+						$choices[] = [ 'value' => (string) $option['option_value'], 'label' => (string) $option['option_label'] ];
+					}
+				}
+				$available[] = [
+					'key' => (string) ( $field['field_key'] ?? $source['field_key'] ?? $key ),
+					'type' => (string) ( $field['widget_name'] ?? $source['widget_name'] ?? $field['type'] ?? '' ),
+					'label' => (string) ( $field['label'] ?? $source['label'] ?? $key ),
+					'choices' => $choices,
+				];
+			}
+			$result[ $id ] = $available;
+		}
+		// Keep a directory with usable filters first for app clients that have not
+		// selected a directory yet. Empty directories remain available in the map.
+		return array_filter( $result ) + $result;
+	}
+
+	/** Add validated custom-field conditions to Directorist's existing listing query. */
+	public function filter_listing_query( $args, $request ) {
+		$raw = $request->get_param( 'app_custom_filters' );
+		if ( is_string( $raw ) ) {
+			$raw = json_decode( $raw, true );
+		}
+		if ( ! is_array( $raw ) || empty( $raw ) ) {
+			return $args;
+		}
+		$directory_id = absint( $request->get_param( 'directory' ) );
+		if ( ! $directory_id && function_exists( 'directorist_get_default_directory' ) ) {
+			$directory_id = (int) directorist_get_default_directory();
+		}
+		$all_filters = $this->get_app_search_filters();
+		$allowed = [];
+		foreach ( $all_filters[ $directory_id ] ?? [] as $field ) {
+			$allowed[ $field['key'] ] = $field;
+		}
+		$conditions = [];
+		foreach ( $raw as $key => $values ) {
+			if ( ! isset( $allowed[ $key ] ) || empty( $allowed[ $key ]['choices'] ) ) {
+				continue;
+			}
+			$valid = wp_list_pluck( $allowed[ $key ]['choices'], 'value' );
+			$values = is_array( $values ) ? $values : [ $values ];
+			$matching = array_values( array_intersect( array_map( 'strval', $values ), $valid ) );
+			if ( ! $matching ) {
+				continue;
+			}
+			$alternatives = [ 'relation' => 'OR' ];
+			foreach ( $matching as $value ) {
+				if ( false !== strpos( $allowed[ $key ]['type'], 'checkbox' ) ) {
+					$alternatives[] = [ 'key' => '_' . $key, 'value' => '"' . $value . '"', 'compare' => 'LIKE' ];
+				} else {
+					$alternatives[] = [ 'key' => '_' . $key, 'value' => $value, 'compare' => '=' ];
+				}
+			}
+			$conditions[] = $alternatives;
+		}
+		if ( $conditions ) {
+			$existing = isset( $args['meta_query'] ) && is_array( $args['meta_query'] ) ? $args['meta_query'] : [];
+			$args['meta_query'] = array_merge( [ 'relation' => 'AND' ], $existing, $conditions );
+		}
+		return $args;
 	}
 
 	/**
