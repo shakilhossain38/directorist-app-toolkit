@@ -28,53 +28,6 @@ jQuery(function ($) {
     });
 
 
-    $page.find('[data-filter-list]').each(function () {
-        var $list = $(this);
-        function updateOrder() {
-            $list.children('.directorist-app-toolkit-filter-item, .directorist-app-toolkit-filter-row').each(function (index) {
-                $(this).find('[data-filter-order]').val(index + 1);
-            });
-        }
-        $list.sortable({
-            handle: '.directorist-app-toolkit-filter-handle',
-            axis: 'y',
-            containment: 'parent',
-            placeholder: 'directorist-app-toolkit-filter-placeholder',
-            update: updateOrder
-        });
-        updateOrder();
-    });
-
-    $page.on('change', '.directorist-app-toolkit-filter-switch input', function () {
-        $(this).closest('.directorist-app-toolkit-filter-item, .directorist-app-toolkit-filter-row').toggleClass('is-disabled', !this.checked);
-    });
-
-    $page.on('click', '.directorist-app-toolkit-filter-expand', function () {
-        var $button = $(this);
-        var $details = $('#' + $button.attr('aria-controls'));
-        var expanded = $button.attr('aria-expanded') === 'true';
-        $button.attr('aria-expanded', String(!expanded));
-        $details.prop('hidden', expanded);
-    });
-
-    $(document).on('click', function (event) {
-        var $clickedHelp = $(event.target).closest($fieldHelp);
-        $fieldHelp.filter('[open]').not($clickedHelp).prop('open', false);
-    }).on('keydown', function (event) {
-        if (event.key !== 'Escape' || event.isDefaultPrevented()) {
-            return;
-        }
-
-        var $openHelp = $fieldHelp.filter('[open]');
-        if (!$openHelp.length) {
-            return;
-        }
-
-        $openHelp.prop('open', false);
-        $(event.target).closest($openHelp).children('summary').trigger('focus');
-    });
-
-
     function activateTab(tabKey, updateHash) {
         if (!tabKey) {
             return;

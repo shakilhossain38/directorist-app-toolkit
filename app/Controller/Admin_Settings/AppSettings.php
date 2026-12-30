@@ -77,8 +77,6 @@ class AppSettings {
                 <?php foreach ( $tabs as $tab_key => $tab ) : ?>
                     <?php if ( Notifications::TAB === $tab_key ) : ?>
                         <?php $this->notifications->render_panel( $tab_key === $active_tab ); ?>
-                    <?php elseif ( 'filters' === $tab_key ) : ?>
-                        <?php $this->render_filter_panel( $tab_key === $active_tab ); ?>
                     <?php else : ?>
                         <?php $this->render_tab_panel( $tab_key, $tab, $tab_key === $active_tab ); ?>
                     <?php endif; ?>
@@ -117,7 +115,7 @@ class AppSettings {
         wp_enqueue_script(
             'directorist-app-toolkit-admin-settings',
             DIRECTORIST_APP_TOOLKIT_URL . 'assets/admin/js/app-settings.js',
-            [ 'jquery', 'wp-color-picker', 'jquery-ui-sortable' ],
+            [ 'jquery', 'wp-color-picker' ],
             $this->get_asset_version( 'assets/admin/js/app-settings.js' ),
             true
         );
@@ -172,10 +170,6 @@ class AppSettings {
         }
 
         $raw_settings = isset( $_POST['settings'] ) && is_array( $_POST['settings'] ) ? $_POST['settings'] : [];
-        if ( 'filters' === $tab_key ) {
-            $this->save_filter_settings( wp_unslash( $raw_settings ) );
-            wp_send_json_success( [ 'message' => __( 'Search filters saved successfully.', 'directorist-app-toolkit' ) ] );
-        }
         $errors       = Settings_Helper::validate_tab_values( $tab_key, $raw_settings );
 
         if ( ! empty( $errors ) ) {
@@ -214,89 +208,6 @@ class AppSettings {
      *
      * @return void
      */
-    private function get_filter_directories() {
-        if ( ! function_exists( 'directorist_get_directories' ) ) {
-            return [];
-        }
-        $directories = directorist_get_directories();
-        return is_array( $directories ) ? $directories : [];
-    }
-
-    private function get_filter_catalog( $directory_id, $form ) {
-        $saved = get_option( 'directorist_app_toolkit_filter_catalog', [] );
-        $catalog = isset( $saved[ $directory_id ] ) && is_array( $saved[ $directory_id ] ) ? $saved[ $directory_id ] : [];
-        $fields = isset( $form['fields'] ) && is_array( $form['fields'] ) ? $form['fields'] : [];
-        $group = isset( $form['groups'][1]['fields'] ) && is_array( $form['groups'][1]['fields'] ) ? $form['groups'][1]['fields'] : [];
-        foreach ( $group as $field_key ) {
-            if ( is_string( $field_key ) && isset( $fields[ $field_key ] ) ) {
-                $catalog[ $field_key ] = $fields[ $field_key ];
-            }
-        }
-        return $catalog;
-    }
-
-    private function render_filter_panel( $is_active ) {
-        $extras = [
-            'search' => __( 'Keyword', 'directorist-app-toolkit' ),
-            'directory' => __( 'Directory', 'directorist-app-toolkit' ),
-            'min_price' => __( 'Price', 'directorist-app-toolkit' ),
-            'rating' => __( 'Rating', 'directorist-app-toolkit' ),
-            'radius' => __( 'Radius', 'directorist-app-toolkit' ),
-            'tags' => __( 'Tags', 'directorist-app-toolkit' ),
-            'categories' => __( 'Directorist categories', 'directorist-app-toolkit' ),
-            'locations' => __( 'Locations', 'directorist-app-toolkit' ),
-            'featured' => __( 'Featured listings', 'directorist-app-toolkit' ),
-        ];
-        $app_values = get_option( 'directorist_app_toolkit_filter_settings', [] );
-        $app_values = is_array( $app_values ) ? $app_values : [];
-        ?>
-        <section class="directorist-app-toolkit-tab-panel<?php echo $is_active ? ' is-active' : ''; ?>" data-tab-panel="filters">
-            <form class="directorist-app-toolkit-settings-form" data-tab="filters">
-                <input type="hidden" name="action" value="<?php echo esc_attr( self::AJAX_ACTION ); ?>">
-                <input type="hidden" name="nonce" value="<?php echo esc_attr( wp_create_nonce( self::AJAX_ACTION ) ); ?>">
-                <input type="hidden" name="tab" value="filters">
-                <div class="directorist-app-toolkit-card">
-                    <div class="directorist-app-toolkit-card__header directorist-search-filters-header"><div><h2><?php esc_html_e( 'Search Filters', 'directorist-app-toolkit' ); ?></h2>
-                        <p><?php esc_html_e( 'Manage directory search fields in Directorist Builder. The app loads those fields automatically.', 'directorist-app-toolkit' ); ?></p>
-                    </div></div>
-                    <div class="directorist-app-toolkit-filter-group">
-                        <h3><?php esc_html_e( 'Additional App Filters', 'directorist-app-toolkit' ); ?></h3>
-                        <?php uasort( $extras, static function ( $a, $b ) use ( $extras, $app_values ) {
-                            $a_key = array_search( $a, $extras, true );
-                            $b_key = array_search( $b, $extras, true );
-                            return ( $app_values[ $a_key ]['order'] ?? PHP_INT_MAX ) <=> ( $app_values[ $b_key ]['order'] ?? PHP_INT_MAX );
-                        } ); ?>
-                        <div class="directorist-app-toolkit-filter-list" data-filter-list>
-                        <?php $app_order = 0; foreach ( $extras as $key => $label ) : $app_order++; $enabled = ! isset( $app_values[ $key ] ) || ! empty( $app_values[ $key ]['enabled'] ); ?>
-                            <div class="directorist-app-toolkit-filter-row<?php echo $enabled ? '' : ' is-disabled'; ?>">
-                                <span class="directorist-app-toolkit-filter-handle dashicons dashicons-move" aria-hidden="true"></span>
-                                <span class="directorist-app-toolkit-filter-name"><?php echo esc_html( $label ); ?></span>
-                                <label class="directorist-app-toolkit-filter-switch"><input type="checkbox" name="settings[app][<?php echo esc_attr( $key ); ?>][enabled]" value="1" <?php checked( $enabled ); ?>><span class="directorist-app-toolkit-filter-track"></span><span class="screen-reader-text"><?php echo esc_html( $label ); ?></span></label>
-                                <input type="hidden" data-filter-order name="settings[app][<?php echo esc_attr( $key ); ?>][order]" value="<?php echo esc_attr( $app_order ); ?>">
-                            </div>
-                        <?php endforeach; ?>
-                        </div>
-                    </div>
-                    <div class="directorist-app-toolkit-card__footer"><div class="directorist-app-toolkit-feedback" aria-live="polite"></div><div class="directorist-app-toolkit-actions"><span class="spinner"></span><button type="submit" class="button button-primary"><?php esc_html_e( 'Save Changes', 'directorist-app-toolkit' ); ?></button></div></div>
-                </div>
-            </form>
-        </section>
-        <?php
-    }
-
-    private function save_filter_settings( $settings ) {
-        $extras = [ 'search', 'directory', 'min_price', 'rating', 'radius', 'tags', 'categories', 'locations', 'featured' ];
-        $submitted_app = isset( $settings['app'] ) && is_array( $settings['app'] ) ? $settings['app'] : [];
-        $app_values = [];
-        foreach ( $extras as $key ) {
-            $app_values[ $key ] = [
-                'enabled' => ! empty( $submitted_app[ $key ]['enabled'] ),
-                'order'   => max( 1, (int) ( $submitted_app[ $key ]['order'] ?? 1 ) ),
-            ];
-        }
-        update_option( 'directorist_app_toolkit_filter_settings', $app_values, false );
-    }
-
     protected function render_tab_panel( $tab_key, $tab, $is_active ) {
         $values = Settings_Helper::get_tab_values( $tab_key );
         ?>
